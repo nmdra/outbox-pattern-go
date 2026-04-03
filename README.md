@@ -1,68 +1,93 @@
-# Outbox Pattern
+# Outbox Pattern with Go, PostgreSQL WAL, and Kafka
 
-## The Problem: Dual-Write Dilemma
+This repository demonstrates the **Transactional Outbox Pattern** using:
 
-In an event-driven e-commerce system, when a user places an order, two actions must occur:
+- Go
+- PostgreSQL
+- Logical replication (WAL / `pgoutput`)
+- Kafka
 
-1. Save the new order in the database
-2. Send an **"OrderCreated"** event to a message broker (e.g., Kafka) so the Inventory Service can reserve items
+The app creates an order and an outbox event in one DB transaction, then a WAL listener publishes outbox events to Kafka.
 
-However, this introduces hidden risks:
-* **Database succeeds, message fails:**
-  The order is saved, but a network issue prevents the event from reaching the broker. As a result, inventory is never updated.
+## Why this exists
 
-* **Message succeeds, database fails:**
-  The event is sent, but the database transaction fails. This leads to inventory being reserved for a non-existent (ghost) order.
+In distributed systems, writing business data to a database and publishing an event to a broker is a classic dual-write problem:
 
-Because the database and the message broker are separate systems, they cannot be wrapped in a single atomic transaction.
+1. DB write succeeds, publish fails → state is inconsistent.
+2. Publish succeeds, DB write fails → consumers receive a ghost event.
 
-## The Solution: Transactional Outbox Pattern
+The outbox pattern solves this by writing both business data and an event record to the **same transaction** in the service database.
 
-The Outbox Pattern solves this problem by using the service’s own database as a temporary staging area for messages.
+## How this project works
 
-### How It Works
+1. `POST /create-order` is called.
+2. The app inserts:
+   - a row in `orders`
+   - a row in `outbox_events`
+   in a single PostgreSQL transaction.
+3. A background WAL listener streams logical replication events from PostgreSQL.
+4. On `outbox_events` inserts, the listener publishes event payloads to Kafka (`orders.events` topic).
 
-1. **Start a Local Transaction**
-   The service receives a request and opens a database transaction.
+## Architecture
 
-2. **Update Business Data**
-   Save the core business data (e.g., the new order).
+- `cmd/relay/main.go`: app entrypoint, HTTP server, dependency wiring.
+- `internal/postgres/db.go`: transactional order + outbox write.
+- `internal/cdc/wal_listener.go`: PostgreSQL WAL logical replication listener.
+- `internal/kafka/producer.go`: Kafka producer wrapper.
+- `sql/migrations/000001_init_schema.up.sql`: schema for `orders` and `outbox_events`.
 
-3. **Write to the Outbox Table**
-   Within the same transaction, write the event payload (e.g., the **"OrderCreated"** message) to a dedicated *Outbox* table in the same database.
+## Prerequisites
 
-4. **Commit the Transaction**
-   The transaction is committed. Since both operations occur in the same database, this step is atomic—either both succeed or both fail.
+- Docker + Docker Compose
+- Go (for local build/test)
+- Optional: `make`
 
-5. **Message Relay Process**
-   A separate background process monitors the Outbox table. When it finds new entries, it:
-   * Sends them to the message broker
-   * Marks them as processed (or deletes them)
+## Quick start
 
-## Message Relay Strategies
+From repo root:
 
-### 1. Polling Publisher
+```bash
+make up
+```
 
-A scheduled job (e.g., running every few seconds) checks the Outbox table for unsent messages, publishes them, and updates their status.
+Then create an order:
 
-**Pros:**
-* Simple to implement
-* No additional infrastructure required
+```bash
+make trigger-order
+```
 
-**Cons:**
-* Constant polling can impact database performance
-* Introduces slight delays in message delivery
+Watch logs:
 
-### 2. Change Data Capture (CDC)
+```bash
+make logs
+```
 
-Tools like Debezium read the database’s transaction logs (e.g., PostgreSQL WAL or MySQL binlog). When a new row appears in the Outbox table, the event is streamed to the message broker in near real time.
+Stop and clean everything:
 
-**Pros:**
-* Near real-time event delivery
-* No polling load on the database
+```bash
+make down
+```
 
-**Cons:**
-* Requires additional infrastructure and setup
-* More complex to operate and maintain
+## Useful development commands
 
+```bash
+make help         # list available targets
+make tidy         # go mod tidy + go fmt
+make test         # run go tests
+make build        # build cmd/relay into ./bin
+make sqlc         # regenerate sqlc code
+make watch        # docker compose watch (live rebuild)
+```
 
+## Schema
+
+Initial migration creates:
+
+- `orders(id, product_name, quantity)`
+- `outbox_events(id, aggregate_type, aggregate_id, topic, payload, created_at)`
+
+## Notes
+
+- PostgreSQL is configured with `wal_level=logical` for CDC.
+- Kafka topic used by this demo is `orders.events`.
+- This example focuses on pattern mechanics, not production hardening.
