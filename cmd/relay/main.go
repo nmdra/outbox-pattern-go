@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 
@@ -16,6 +17,8 @@ import (
 
 func main() {
 	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
 
 	// Load Config
 	dbURL := os.Getenv("DB_URL")
@@ -33,7 +36,11 @@ func main() {
 	defer kafkaProducer.Close()
 
 	// Start the CDC Listener in a background Go routine
-	go cdc.StartListener(ctx, dbURL, kafkaProducer)
+	go func() {
+		if err := cdc.StartListener(ctx, dbURL, kafkaProducer); err != nil {
+			slog.Error("wal listener stopped with error", "error", err)
+		}
+	}()
 
 	// Setup HTTP Server to trigger an Order
 	http.HandleFunc("/create-order", func(w http.ResponseWriter, r *http.Request) {
@@ -45,9 +52,12 @@ func main() {
 
 		err := postgres.CreateOrderTx(ctx, dbPool, order)
 		if err != nil {
+			slog.Error("failed to create order transaction", "order_id", order.ID.String(), "error", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		slog.Info("order created and outbox event staged", "order_id", order.ID.String())
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
@@ -55,11 +65,11 @@ func main() {
 		})
 	})
 
-	fmt.Println("Server running on :8080.")
-	fmt.Println("Try triggering an order -> curl -X POST http://localhost:8080/create-order")
+	slog.Info("http server starting", "addr", ":8080")
 
 	err = http.ListenAndServe(":8080", nil)
 	if err != nil {
+		slog.Error("http server failed", "error", err)
 		panic(err)
 	}
 }
