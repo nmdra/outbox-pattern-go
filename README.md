@@ -20,7 +20,53 @@ The outbox pattern solves this by writing both business data and an event record
 
 ## Conceptual Overview
 
-![OutBox-Pattern](https://github.com/user-attachments/assets/f4f6d872-d2aa-488a-8c91-6aaba5d84a18)
+```mermaid
+flowchart TB
+    %% Client Layer
+    subgraph Client
+        A[Client]
+    end
+
+    %% Application Layer
+    subgraph App["Go Application"]
+        B["API Handler\n(cmd/relay/main.go)"]
+        C[CreateOrderTx()]
+    end
+
+    %% Database Layer
+    subgraph DB["Postgres (Single Transaction)"]
+        D1[INSERT orders]
+        D2[INSERT outbox_events]
+        D3[COMMIT]
+    end
+
+    %% CDC Layer
+    subgraph CDC["CDC WAL Listener"]
+        E1[Read WAL (pgoutput)]
+        E2[Parse Logical Replication Message]
+        E3[Build OutboxEvent]
+    end
+
+    %% Messaging Layer
+    subgraph Kafka["Kafka Producer"]
+        F1["Publish Event\n(topic=orders.events)"]
+    end
+
+    G[Kafka Broker]
+
+    %% Flow
+    A -->|POST /create-order| B
+    B --> C
+    C --> D1
+    C --> D2
+    D1 --> D3
+    D2 --> D3
+    D3 -->|WAL Entry| E1
+    E1 --> E2
+    E2 --> E3
+    E3 --> F1
+    F1 -->|key=aggregate_id\nvalue=payload| G
+```
 
 ## The Problem: Dual-Write Dilemma
 
