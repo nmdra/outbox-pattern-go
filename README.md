@@ -11,62 +11,13 @@ The app creates an order and an outbox event in one DB transaction, then a WAL l
 
 ## Why this exists
 
-In distributed systems, writing business data to a database and publishing an event to a broker is a classic dual-write problem:
-
-1. DB write succeeds, publish fails → state is inconsistent.
-2. Publish succeeds, DB write fails → consumers receive a ghost event.
+In distributed systems, writing business data to a database and publishing an event to a broker is a classic dual-write problem.
 
 The outbox pattern solves this by writing both business data and an event record to the **same transaction** in the service database.
 
 ## Conceptual Overview
 
-```mermaid
-flowchart TB
-    %% Client Layer
-    subgraph Client
-        A[Client]
-    end
-
-    %% Application Layer
-    subgraph App["Go Application"]
-        B["API Handler\n(cmd/relay/main.go)"]
-        C[CreateOrderTx()]
-    end
-
-    %% Database Layer
-    subgraph DB["Postgres (Single Transaction)"]
-        D1[INSERT orders]
-        D2[INSERT outbox_events]
-        D3[COMMIT]
-    end
-
-    %% CDC Layer
-    subgraph CDC["CDC WAL Listener"]
-        E1[Read WAL (pgoutput)]
-        E2[Parse Logical Replication Message]
-        E3[Build OutboxEvent]
-    end
-
-    %% Messaging Layer
-    subgraph Kafka["Kafka Producer"]
-        F1["Publish Event\n(topic=orders.events)"]
-    end
-
-    G[Kafka Broker]
-
-    %% Flow
-    A -->|POST /create-order| B
-    B --> C
-    C --> D1
-    C --> D2
-    D1 --> D3
-    D2 --> D3
-    D3 -->|WAL Entry| E1
-    E1 --> E2
-    E2 --> E3
-    E3 --> F1
-    F1 -->|key=aggregate_id\nvalue=payload| G
-```
+![OutBox-Pattern](https://github.com/user-attachments/assets/407a0e17-8f82-413f-8e5d-a51bbf3ed0bf)
 
 ## The Problem: Dual-Write Dilemma
 
@@ -142,6 +93,56 @@ Tools like Debezium read the database’s transaction logs (e.g., PostgreSQL WAL
    in a single PostgreSQL transaction.
 3. A background WAL listener streams logical replication events from PostgreSQL.
 4. On `outbox_events` inserts, the listener publishes event payloads to Kafka (`orders.events` topic).
+
+```mermaid
+flowchart 
+    %% Client Layer
+    subgraph Client
+        A[Client]
+    end
+
+    %% Application Layer
+    subgraph App["Go Application"]
+        B[API Handler]
+        C["CreateOrderTx()"]
+    end
+
+    %% Database Layer
+    subgraph DB["Postgres (Single Transaction)"]
+        D1[INSERT orders]
+        D2[INSERT outbox_events]
+        D3[COMMIT]
+    end
+
+    %% CDC Layer
+    subgraph CDC["CDC WAL Listener"]
+        E1["Read WAL (pgoutput)"]
+        E2[Parse Logical Replication Message]
+        E3[Build OutboxEvent]
+    end
+
+    %% Messaging Layer
+    subgraph Kafka["Kafka Producer"]
+        F1["Publish Event (topic=orders.events)"]
+    end
+
+    G[Kafka Broker]
+
+    %% Flow
+    A -->|POST /create-order| B
+    B --> C
+    C --> D1
+    C --> D2
+    D1 --> D3
+    D2 --> D3
+
+    D3 -->|WAL Entry| E1
+    E1 --> E2
+    E2 --> E3
+
+    E3 --> F1
+    F1 -->|key=aggregate_id value=payload| G
+```
 
 ## Architecture
 
