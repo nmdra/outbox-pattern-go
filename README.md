@@ -1,4 +1,23 @@
-# Outbox Pattern
+# Outbox Pattern with Go, PostgreSQL WAL, and Kafka
+
+This repository demonstrates the **Transactional Outbox Pattern** using:
+
+- Go
+- PostgreSQL
+- Logical replication (WAL / `pgoutput`)
+- Kafka
+
+The app creates an order and an outbox event in one DB transaction, then a WAL listener publishes outbox events to Kafka.
+
+## Why this exists
+
+In distributed systems, writing business data to a database and publishing an event to a broker is a classic dual-write problem.
+
+The outbox pattern solves this by writing both business data and an event record to the **same transaction** in the service database.
+
+## Conceptual Overview
+
+![OutBox-Pattern](https://github.com/user-attachments/assets/407a0e17-8f82-413f-8e5d-a51bbf3ed0bf)
 
 ## The Problem: Dual-Write Dilemma
 
@@ -65,4 +84,126 @@ Tools like Debezium read the database’s transaction logs (e.g., PostgreSQL WAL
 * Requires additional infrastructure and setup
 * More complex to operate and maintain
 
+## How this project works
 
+1. `POST /create-order` is called.
+2. The app inserts:
+   - a row in `orders`
+   - a row in `outbox_events`
+   in a single PostgreSQL transaction.
+3. A background WAL listener streams logical replication events from PostgreSQL.
+4. On `outbox_events` inserts, the listener publishes event payloads to Kafka (`orders.events` topic).
+
+```mermaid
+flowchart 
+    %% Client Layer
+    subgraph Client
+        A[Client]
+    end
+
+    %% Application Layer
+    subgraph App["Go Application"]
+        B[API Handler]
+        C["CreateOrderTx()"]
+    end
+
+    %% Database Layer
+    subgraph DB["Postgres (Single Transaction)"]
+        D1[INSERT orders]
+        D2[INSERT outbox_events]
+        D3[COMMIT]
+    end
+
+    %% CDC Layer
+    subgraph CDC["CDC WAL Listener"]
+        E1["Read WAL (pgoutput)"]
+        E2[Parse Logical Replication Message]
+        E3[Build OutboxEvent]
+    end
+
+    %% Messaging Layer
+    subgraph Kafka["Kafka Producer"]
+        F1["Publish Event (topic=orders.events)"]
+    end
+
+    G[Kafka Broker]
+
+    %% Flow
+    A -->|POST /create-order| B
+    B --> C
+    C --> D1
+    C --> D2
+    D1 --> D3
+    D2 --> D3
+
+    D3 -->|WAL Entry| E1
+    E1 --> E2
+    E2 --> E3
+
+    E3 --> F1
+    F1 -->|key=aggregate_id value=payload| G
+```
+
+## Architecture
+
+- `cmd/relay/main.go`: app entrypoint, HTTP server, dependency wiring.
+- `internal/postgres/db.go`: transactional order + outbox write.
+- `internal/cdc/wal_listener.go`: PostgreSQL WAL logical replication listener.
+- `internal/kafka/producer.go`: Kafka producer wrapper.
+- `sql/migrations/000001_init_schema.up.sql`: schema for `orders` and `outbox_events`.
+
+## Prerequisites
+
+- Docker + Docker Compose
+- Go (for local build/test)
+- Optional: `make`
+
+## Quick start
+
+From repo root:
+
+```bash
+make up
+```
+
+Then create an order:
+
+```bash
+make trigger-order
+```
+
+Watch logs:
+
+```bash
+make logs
+```
+
+Stop and clean everything:
+
+```bash
+make down
+```
+
+## Useful development commands
+
+```bash
+make help         # list available targets
+make tidy         # go mod tidy + go fmt
+make test         # run go tests
+make build        # build cmd/relay into ./bin
+make sqlc         # regenerate sqlc code
+make watch        # docker compose watch (live rebuild)
+```
+
+## Schema
+
+Initial migration creates:
+
+- `orders(id, product_name, quantity)`
+- `outbox_events(id, aggregate_type, aggregate_id, topic, payload, created_at)`
+
+## Notes
+
+- PostgreSQL is configured with `wal_level=logical` for CDC.
+- Kafka topic used by this demo is `orders.events`.
+- This example focuses on pattern mechanics, not production hardening.
