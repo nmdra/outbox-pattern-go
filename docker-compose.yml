@@ -53,7 +53,7 @@ services:
       - postgres
       - kafka
     environment:
-      - DB_URL=postgres://admin:password@postgres:5432/outbox_db
+      - DB_URL=postgres://postgres:postgres@postgres:5432/outbox_db
       - KAFKA_BROKER=kafka:9092
     develop:
       watch:

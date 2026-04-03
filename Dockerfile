@@ -1,4 +1,4 @@
-FROM golang:alpine
+FROM golang:1.26.1-alpine3.23
 
 WORKDIR /app 
 
