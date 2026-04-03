@@ -185,22 +185,42 @@ func buildOutboxEvent(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData
 		}
 	}
 
-	id, err := uuid.Parse(row["id"])
+	idRaw, ok := row["id"]
+	if !ok || idRaw == "" {
+		return nil, fmt.Errorf("missing required outbox column: id")
+	}
+	id, err := uuid.Parse(idRaw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid outbox id: %w", err)
 	}
 
-	aggregateID, err := uuid.Parse(row["aggregate_id"])
+	aggregateType, ok := row["aggregate_type"]
+	if !ok || aggregateType == "" {
+		return nil, fmt.Errorf("missing required outbox column: aggregate_type")
+	}
+	aggregateIDRaw, ok := row["aggregate_id"]
+	if !ok || aggregateIDRaw == "" {
+		return nil, fmt.Errorf("missing required outbox column: aggregate_id")
+	}
+	aggregateID, err := uuid.Parse(aggregateIDRaw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid aggregate_id: %w", err)
+	}
+	topic, ok := row["topic"]
+	if !ok || topic == "" {
+		return nil, fmt.Errorf("missing required outbox column: topic")
+	}
+	payload, ok := row["payload"]
+	if !ok {
+		return nil, fmt.Errorf("missing required outbox column: payload")
 	}
 
 	event := &database.OutboxEvent{
 		ID:            id,
-		AggregateType: row["aggregate_type"],
+		AggregateType: aggregateType,
 		AggregateID:   aggregateID,
-		Topic:         row["topic"],
-		Payload:       []byte(row["payload"]),
+		Topic:         topic,
+		Payload:       []byte(payload),
 	}
 	return event, nil
 }
