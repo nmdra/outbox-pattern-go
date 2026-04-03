@@ -3,6 +3,7 @@ package cdc
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,11 @@ const (
 // StartListener connects to Postgres WAL and streams CDC events to Kafka.
 // Fix 8: return error so callers can react to setup failures.
 func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) error {
+	slog.Info("starting wal listener",
+		"slot", slotName,
+		"publication", publicationName,
+	)
+
 	// Fix 3: actually establish the replication connection.
 	conn, err := pgconn.Connect(ctx, dbURL)
 	if err != nil {
@@ -99,10 +105,11 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 			// Fix 7: handle parse error.
 			pkm, err := pglogrepl.ParsePrimaryKeepaliveMessage(pgMsg.Data[1:])
 			if err != nil {
-				fmt.Println("ParsePrimaryKeepaliveMessage error:", err)
+				slog.Error("failed to parse primary keepalive message", "error", err)
 				continue
 			}
 			if pkm.ReplyRequested {
+				slog.Debug("primary keepalive requested reply")
 				err = pglogrepl.SendStandbyStatusUpdate(ctx, conn, pglogrepl.StandbyStatusUpdate{
 					WALWritePosition: clientXLogPos, // Fix 4: use tracked LSN
 				})
@@ -115,7 +122,7 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 		case pglogrepl.XLogDataByteID:
 			xld, err := pglogrepl.ParseXLogData(pgMsg.Data[1:])
 			if err != nil {
-				fmt.Println("ParseXLogData error:", err)
+				slog.Error("failed to parse xlog data", "error", err)
 				continue
 			}
 
@@ -127,7 +134,7 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 			// Fix 2: decode the pgoutput logical replication message properly.
 			event, err := parseWALData(xld.WALData, relations)
 			if err != nil {
-				fmt.Println("Failed to parse WAL data:", err)
+				slog.Error("failed to parse wal data", "error", err)
 				continue
 			}
 			if event == nil {
@@ -138,10 +145,19 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 			key := event.AggregateID[:]
 			value := event.Payload
 			if err = producer.Publish(ctx, event.Topic, key, value); err != nil {
-				fmt.Println("Failed to publish event to Kafka:", err)
+				slog.Error("failed to publish outbox event to kafka",
+					"event_id", event.ID.String(),
+					"topic", event.Topic,
+					"error", err,
+				)
 				continue
 			}
-			fmt.Printf("Published OutboxEvent %s to Kafka topic %s\n", event.ID, event.Topic)
+			slog.Info("processed wal outbox event",
+				"event_id", event.ID.String(),
+				"aggregate_type", event.AggregateType,
+				"aggregate_id", event.AggregateID.String(),
+				"topic", event.Topic,
+			)
 		}
 	}
 }
