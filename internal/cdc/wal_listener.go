@@ -28,8 +28,14 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 		"publication", publicationName,
 	)
 
-	// Fix 3: actually establish the replication connection.
-	conn, err := pgconn.Connect(ctx, dbURL)
+	// Fix 3: establish a replication-mode connection.
+	replCfg, err := pgconn.ParseConfig(dbURL)
+	if err != nil {
+		return fmt.Errorf("failed to parse postgres connection config: %w", err)
+	}
+	replCfg.RuntimeParams["replication"] = "database"
+
+	conn, err := pgconn.ConnectConfig(ctx, replCfg)
 	if err != nil {
 		return fmt.Errorf("failed to connect to postgres: %w", err)
 	}
