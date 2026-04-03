@@ -20,6 +20,8 @@ The outbox pattern solves this by writing both business data and an event record
 
 ## Conceptual Overview
 
+![OutBox-Pattern](https://github.com/user-attachments/assets/f4f6d872-d2aa-488a-8c91-6aaba5d84a18)
+
 ## The Problem: Dual-Write Dilemma
 
 In an event-driven e-commerce system, when a user places an order, two actions must occur:
