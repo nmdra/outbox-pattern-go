@@ -66,7 +66,6 @@ func main() {
 	})
 
 	slog.Info("http server starting", "addr", ":8080")
-	slog.Debug("try triggering an order", "command", "curl -X POST http://localhost:8080/create-order")
 
 	err = http.ListenAndServe(":8080", nil)
 	if err != nil {
