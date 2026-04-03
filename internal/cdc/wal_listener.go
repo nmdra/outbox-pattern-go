@@ -109,7 +109,11 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 				continue
 			}
 			if pkm.ReplyRequested {
-				slog.Debug("primary keepalive requested reply")
+				slog.Debug("primary keepalive requested reply",
+					"server_wal_end", pkm.ServerWALEnd.String(),
+					"client_wal_position", clientXLogPos.String(),
+					"server_time", pkm.ServerTime,
+				)
 				err = pglogrepl.SendStandbyStatusUpdate(ctx, conn, pglogrepl.StandbyStatusUpdate{
 					WALWritePosition: clientXLogPos, // Fix 4: use tracked LSN
 				})

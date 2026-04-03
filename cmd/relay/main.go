@@ -70,6 +70,7 @@ func main() {
 
 	err = http.ListenAndServe(":8080", nil)
 	if err != nil {
+		slog.Error("http server failed", "error", err)
 		panic(fmt.Sprintf("http server failed: %v", err))
 	}
 }
