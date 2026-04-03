@@ -2,15 +2,15 @@ package cdc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgproto3/v2"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nmdra/outbox-go/internal/database"
 	"github.com/nmdra/outbox-go/internal/kafka"
-	"github.com/nmdra/outbox-go/internal/models"
 )
 
 const (
@@ -149,29 +149,22 @@ func StartListener(ctx context.Context, dbURL string, producer *kafka.Producer) 
 // parseWALData decodes a raw pgoutput WAL message.
 // Fix 2: replaces the broken json.Unmarshal approach with proper pglogrepl decoding.
 // It caches RelationMessages so column names are available when an InsertMessage arrives.
-func parseWALData(walData []byte, relations map[uint32]*pglogrepl.RelationMessage) (*models.OutboxEvent, error) {
-	msgType := pglogrepl.MessageType(walData[0])
+func parseWALData(walData []byte, relations map[uint32]*pglogrepl.RelationMessage) (*database.OutboxEvent, error) {
+	logicalMsg, err := pglogrepl.Parse(walData)
+	if err != nil {
+		return nil, fmt.Errorf("Parse logical replication message: %w", err)
+	}
 
-	switch msgType {
-	case pglogrepl.MessageTypeRelation:
-		rel, err := pglogrepl.ParseRelationMessage(walData[1:])
-		if err != nil {
-			return nil, fmt.Errorf("ParseRelationMessage: %w", err)
-		}
-		relations[rel.RelationID] = rel
-		return nil, nil // nothing to publish for a schema message
-
-	case pglogrepl.MessageTypeInsert:
-		insert, err := pglogrepl.ParseInsertMessage(walData[1:])
-		if err != nil {
-			return nil, fmt.Errorf("ParseInsertMessage: %w", err)
-		}
-		rel, ok := relations[insert.RelationID]
+	switch msg := logicalMsg.(type) {
+	case *pglogrepl.RelationMessage:
+		relations[msg.RelationID] = msg
+		return nil, nil
+	case *pglogrepl.InsertMessage:
+		rel, ok := relations[msg.RelationID]
 		if !ok {
-			return nil, fmt.Errorf("unknown relation ID %d — relation message not yet received", insert.RelationID)
+			return nil, fmt.Errorf("unknown relation ID %d — relation message not yet received", msg.RelationID)
 		}
-		return buildOutboxEvent(rel, insert.Tuple)
-
+		return buildOutboxEvent(rel, msg.Tuple)
 	default:
 		// UPDATE, DELETE, BEGIN, COMMIT, etc. — not relevant for the outbox.
 		return nil, nil
@@ -179,7 +172,7 @@ func parseWALData(walData []byte, relations map[uint32]*pglogrepl.RelationMessag
 }
 
 // buildOutboxEvent maps a decoded tuple row to an OutboxEvent using column metadata.
-func buildOutboxEvent(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData) (*models.OutboxEvent, error) {
+func buildOutboxEvent(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData) (*database.OutboxEvent, error) {
 	// Build a column-name → raw-text map first.
 	row := make(map[string]string, len(rel.Columns))
 	for i, col := range rel.Columns {
@@ -192,15 +185,42 @@ func buildOutboxEvent(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData
 		}
 	}
 
-	// Marshal the row map into JSON so json.Unmarshal can populate the struct.
-	// This keeps models.OutboxEvent free of pglogrepl dependencies.
-	raw, err := json.Marshal(row)
+	idRaw, ok := row["id"]
+	if !ok || idRaw == "" {
+		return nil, fmt.Errorf("missing required outbox column: id")
+	}
+	id, err := uuid.Parse(idRaw)
 	if err != nil {
-		return nil, fmt.Errorf("re-encoding row to JSON: %w", err)
+		return nil, fmt.Errorf("invalid outbox id: %w", err)
 	}
-	var event models.OutboxEvent
-	if err = json.Unmarshal(raw, &event); err != nil {
-		return nil, fmt.Errorf("mapping row to OutboxEvent: %w", err)
+
+	aggregateType, ok := row["aggregate_type"]
+	if !ok || aggregateType == "" {
+		return nil, fmt.Errorf("missing required outbox column: aggregate_type")
 	}
-	return &event, nil
+	aggregateIDRaw, ok := row["aggregate_id"]
+	if !ok || aggregateIDRaw == "" {
+		return nil, fmt.Errorf("missing required outbox column: aggregate_id")
+	}
+	aggregateID, err := uuid.Parse(aggregateIDRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid aggregate_id: %w", err)
+	}
+	topic, ok := row["topic"]
+	if !ok || topic == "" {
+		return nil, fmt.Errorf("missing required outbox column: topic")
+	}
+	payload, ok := row["payload"]
+	if !ok {
+		return nil, fmt.Errorf("missing required outbox column: payload")
+	}
+
+	event := &database.OutboxEvent{
+		ID:            id,
+		AggregateType: aggregateType,
+		AggregateID:   aggregateID,
+		Topic:         topic,
+		Payload:       []byte(payload),
+	}
+	return event, nil
 }
